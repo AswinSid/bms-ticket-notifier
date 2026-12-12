@@ -1,58 +1,44 @@
-"""
-BMS Ticket Checker — CI/Headless mode for GitHub Actions.
-Runs once, checks all configured watches, emails on changes.
-State is persisted via a JSON artifact.
-
-Configure via environment variables or edit the CONFIG below.
-"""
-
+"""Check English Avengers: Doomsday listings in Salem once."""
 import os
 import re
 import sys
 import json
-from html import escape
-from datetime import datetime
 from dataclasses import dataclass, field
-from urllib.parse import urlparse
 import requests
 
 # ──────────────────────────────────────────────────────────────────────
 # CONFIGURATION — edit these or set via env vars
 # ──────────────────────────────────────────────────────────────────────
-CONFIG = {
-    "url": os.getenv(
-        "BMS_URL",
-        "https://in.bookmyshow.com/movies/chennai/dhurandhar-the-revenge/buytickets/ET00478890"
-    ),
-    "dates": os.getenv("BMS_DATES", ""),          # comma-separated YYYYMMDD, empty = from URL
-    "theatre": os.getenv("BMS_THEATRE", ""),       # substring filter, empty = all
-    "time_period": os.getenv("BMS_TIME", ""),      # e.g. "evening,night", empty = all
+DATE = "20261217"
+MOVIE = "Avengers: Doomsday"
+EVENTS = {
+    "ET00526289": "3D",
+    "ET00439706": "2D",
+    "ET00526287": "Infinity Vision 2D",
+    "ET00526306": "Infinity Vision 3D",
 }
 
-RESEND_API_KEY = os.getenv("RESEND_API_KEY", "")
-RESEND_TO_EMAIL = os.getenv("RESEND_TO_EMAIL", "")
-RESEND_FROM_EMAIL = os.getenv("RESEND_FROM_EMAIL", "aviiciii@resend.dev")
+
+def _env(name, default=""):
+    """Return a stripped env value, or default when the variable is missing or blank."""
+    value = (os.getenv(name) or "").strip()
+    return value or default
+
+
+# Full Slack incoming-webhook URL, including the secret path.
+# Stored as a GitHub secret. Never commit it.
+CHANNEL_SECRETS = {
+    "Slack": ("SLACK_WEBHOOK_URL",),
+    "Resend": ("RESEND_API_KEY", "RESEND_FROM_EMAIL", "RESEND_TO_EMAIL"),
+}
 
 STATE_FILE = "bms_state.json"
 
 # ──────────────────────────────────────────────────────────────────────
 # CONSTANTS
 # ──────────────────────────────────────────────────────────────────────
-AVAIL_STATUS_MAP = {
-    "0": ("SOLD OUT",    "🔴"),
-    "1": ("ALMOST FULL", "🟡"),
-    "2": ("FILLING FAST","🟠"),
-    "3": ("AVAILABLE",   "🟢"),
-}
-
-DATE_STYLE_MAP = {
-    "date-selected": "BOOKABLE",
-    "date-disabled": "NOT_OPEN",
-    "date-default":  "AVAILABLE",
-}
-
 TIME_PERIODS = {
-    "morning":   (600, 1200),
+    "morning":   (0, 1200),
     "afternoon": (1200, 1600),
     "evening":   (1600, 1900),
     "night":     (1900, 2400),
@@ -69,6 +55,8 @@ REGION_MAP = {
     "kolkata":    ("KOLK",   "kolkata",    "22.573", "88.364", "tun"),
     "pune":       ("PUNE",   "pune",       "18.520", "73.856", "te2"),
     "kochi":      ("KOCH",   "kochi",      "9.932",  "76.267", "t9z"),
+    # Salem, Tamil Nadu. BookMyShow's code is SALM; "SALEM" returns no theatres.
+    "salem":      ("SALM",   "salem",      "11.677", "78.142", "tdp"),
 }
 
 
@@ -90,32 +78,9 @@ class ShowInfo:
     time: str
     time_code: str
     screen_attr: str
+    availability: str = ""
+    enabled: bool = True
     categories: list[CatInfo] = field(default_factory=list)
-
-@dataclass
-class DateInfo:
-    date_code: str
-    status: str
-
-
-# ──────────────────────────────────────────────────────────────────────
-# URL PARSER + REGION RESOLVER
-# ──────────────────────────────────────────────────────────────────────
-def parse_bms_url(url):
-    path = urlparse(url).path.strip("/")
-    parts = path.split("/")
-    result = {"event_code": None, "date_code": None, "region_slug": None}
-    for p in parts:
-        if re.match(r"^ET\d{8,}$", p):
-            result["event_code"] = p
-        elif re.match(r"^\d{8}$", p):
-            result["date_code"] = p
-    if "movies" in parts:
-        idx = parts.index("movies")
-        if idx + 1 < len(parts):
-            result["region_slug"] = parts[idx + 1]
-    return result
-
 
 def resolve_region(slug):
     key = (slug or "").lower().strip()
@@ -200,22 +165,6 @@ def parse_movie_info(data):
     return info
 
 
-def parse_dates(data):
-    dates = []
-    for w in data.get("data", {}).get("topStickyWidgets", []):
-        if w.get("type") != "horizontal-block-list":
-            continue
-        for item in w.get("data", []):
-            texts = item.get("data", [])
-            if len(texts) >= 3:
-                style = item.get("styleId", "")
-                dates.append(DateInfo(
-                    date_code=item.get("id", ""),
-                    status=DATE_STYLE_MAP.get(style, "UNKNOWN"),
-                ))
-    return dates
-
-
 def parse_shows(data):
     shows = []
     for w in data.get("data", {}).get("showtimeWidgets", []):
@@ -238,8 +187,8 @@ def parse_shows(data):
                         or sa.get("dateCode", "")
                     ).strip()
                     if not date_code and re.match(
-                            r"^\d{8}", sa.get("cutOffDateTime", "")):
-                        date_code = sa["cutOffDateTime"][:8]
+                            r"^\d{8}", str(sa.get("showDateTime") or "")):
+                        date_code = str(sa["showDateTime"])[:8]
 
                     show = ShowInfo(
                         venue_code=vcode,
@@ -247,13 +196,15 @@ def parse_shows(data):
                         session_id=sa.get("sessionId", ""),
                         date_code=date_code,
                         time=st.get("title", ""),
-                        time_code=sa.get("showTimeCode", ""),
+                        time_code=str(sa.get("showTimeCode") or str(sa.get("showDateTime") or "")[8:]),
+                        availability=str(sa.get("availStatus", "")),
+                        enabled=not (st.get("isDisabled") or sa.get("isDisabled")
+                                     or "disabled" in st.get("styleId", "").lower()),
                         screen_attr=(st.get("screenAttr", "")
                                      or sa.get("attributes", "")),
                     )
                     for cat in sa.get("categories", []):
                         ca = str(cat.get("availStatus", ""))
-                        lbl, _ = AVAIL_STATUS_MAP.get(ca, ("UNKNOWN", ""))
                         show.categories.append(CatInfo(
                             name=cat.get("priceDesc", ""),
                             price=cat.get("curPrice", "0"),
@@ -283,7 +234,7 @@ def filter_shows(shows, theatre_filter, time_periods, date_codes):
                 continue
 
         # Date filter
-        if dates_set and s.date_code and s.date_code not in dates_set:
+        if dates_set and s.date_code not in dates_set:
             continue
 
         # Time period filter
@@ -313,7 +264,7 @@ def load_state():
     try:
         with open(STATE_FILE) as f:
             return json.load(f)
-    except (FileNotFoundError, json.JSONDecodeError):
+    except FileNotFoundError:
         return {}
 
 
@@ -322,304 +273,163 @@ def save_state(state):
         json.dump(state, f, indent=2)
 
 
-def build_state(shows, dates):
-    """Build a comparable state dict."""
-    show_state = {}
-    for s in shows:
-        for c in s.categories:
-            key = f"{s.venue_code}|{s.session_id}|{s.date_code}|{c.name}"
-            show_state[key] = {
-                "venue": s.venue_name,
-                "time": s.time,
-                "date": s.date_code,
-                "cat": c.name,
-                "price": c.price,
-                "status": c.status,
-            }
-
-    date_state = {
-        d.date_code: d.status for d in dates
-    }
-
-    return {"shows": show_state, "dates": date_state}
+def is_open(show):
+    available = {"1", "2", "3"}
+    return (show.enabled and show.availability in available | {""}
+            and any(cat.status in available for cat in show.categories))
 
 
-def detect_changes(old_state, new_state):
-    changes = []
-
-    # New dates opening
-    old_dates = old_state.get("dates", {})
-    new_dates = new_state.get("dates", {})
-    for dc, status in new_dates.items():
-        old_status = old_dates.get(dc)
-        if (old_status == "NOT_OPEN"
-                and status in ("BOOKABLE", "AVAILABLE")):
-            changes.append(f"📅 NEW DATE OPENED: {dc}")
-
-    old_shows = old_state.get("shows", {})
-    new_shows = new_state.get("shows", {})
-
-    # New showtimes
-    for key in set(new_shows) - set(old_shows):
-        s = new_shows[key]
-        changes.append(
-            f"🆕 NEW: {s['venue']} {s['time']} [{s['date']}] "
-            f"— {s['cat']} ₹{s['price']}"
-        )
-
-    # Sold out → available
-    for key, new_s in new_shows.items():
-        old_s = old_shows.get(key)
-        if old_s and old_s["status"] == "0" and new_s["status"] != "0":
-            lbl, ico = AVAIL_STATUS_MAP.get(
-                new_s["status"], ("UNKNOWN", "⚪")
-            )
-            changes.append(
-                f"{ico} BACK: {new_s['venue']} {new_s['time']} "
-                f"[{new_s['date']}] — {new_s['cat']} → {lbl}"
-            )
-
-    return changes
+def infinity(label):
+    return bool(re.search(r"inf(?:inity|inite)?[\s-]*v(?:ision|sn)", str(label), re.I))
 
 
-# ──────────────────────────────────────────────────────────────────────
-# EMAIL NOTIFICATION (Resend)
-# ──────────────────────────────────────────────────────────────────────
-def _cat_status_label(status):
-    return AVAIL_STATUS_MAP.get(status, ("UNKNOWN", ""))[0]
-
-
-def send_email(subject, changes, shows, movie_info):
-    api_key = RESEND_API_KEY.strip()
-    to = RESEND_TO_EMAIL.strip()
-    frm = RESEND_FROM_EMAIL.strip() or "onboarding@resend.dev"
-
-    if not api_key or not to:
-        print("  ⚠️  Skipping email — RESEND_API_KEY or RESEND_TO_EMAIL not set.")
-        return
-
-    now_str = datetime.now().strftime("%d %b %Y, %I:%M %p")
-    movie_name = movie_info.get("name", "Movie")
-
-    # Build changes HTML
-    changes_html = ""
-    if changes:
-        rows = "".join(
-            f'<li style="padding:3px 0;font-size:14px;">{escape(c)}</li>'
-            for c in changes
-        )
-        changes_html = f"""
-        <h3 style="margin:0 0 8px 0;font-size:15px;font-weight:bold;color:#333;">
-            Changes Detected
-        </h3>
-        <ul style="margin:0 0 20px 0;padding-left:20px;line-height:1.6;color:#333;">
-            {rows}
-        </ul>"""
-
-    # Build shows section grouped by venue
-    venue_groups = {}
-    for s in shows:
-        venue_groups.setdefault(s.venue_name, []).append(s)
-
-    shows_html = ""
-    for vname, vshows in venue_groups.items():
-        show_rows = ""
-        for s in vshows:
-            cats = " | ".join(
-                f"{escape(c.name)} Rs.{escape(c.price)} ({_cat_status_label(c.status)})"
-                for c in s.categories
-            )
-            fmt = f" [{escape(s.screen_attr)}]" if s.screen_attr else ""
-            show_rows += (
-                f'<tr>'
-                f'<td style="padding:5px 8px;border-bottom:1px solid #ddd;'
-                f'font-size:13px;vertical-align:top;">'
-                f'{escape(s.time)}{fmt}</td>'
-                f'<td style="padding:5px 8px;border-bottom:1px solid #ddd;'
-                f'font-size:13px;vertical-align:top;">'
-                f'{cats}</td>'
-                f'</tr>'
-            )
-
-        shows_html += f"""
-        <p style="margin:14px 0 4px 0;font-size:14px;font-weight:bold;color:#333;">
-            {escape(vname)}
-        </p>
-        <table style="width:100%;border-collapse:collapse;font-size:13px;">
-            <tr style="background:#f5f5f5;">
-                <th style="padding:5px 8px;text-align:left;border-bottom:1px solid #ddd;
-                           font-weight:bold;">Time</th>
-                <th style="padding:5px 8px;text-align:left;border-bottom:1px solid #ddd;
-                           font-weight:bold;">Categories</th>
-            </tr>
-            {show_rows}
-        </table>"""
-
-    html = f"""<!doctype html>
-<html>
-<head><meta charset="utf-8"></head>
-<body style="margin:0;padding:24px;font-family:Arial,Helvetica,sans-serif;
-             font-size:14px;color:#333;background:#fff;">
-    <h2 style="margin:0 0 4px 0;font-size:18px;color:#111;">
-        BMS Alert: {escape(movie_name)}
-    </h2>
-    <p style="margin:0 0 20px 0;font-size:13px;color:#666;">
-        {escape(now_str)}
-    </p>
-    <hr style="border:none;border-top:1px solid #ddd;margin:0 0 20px 0;">
-    {changes_html}
-    <h3 style="margin:0 0 8px 0;font-size:15px;font-weight:bold;color:#333;">
-        Current Showtimes
-    </h3>
-    {shows_html}
-    <p style="margin:24px 0 0 0;font-size:12px;color:#999;">
-        This is an automated alert from BMS Ticket Notifier.
-    </p>
-</body>
-</html>"""
-
-    # Build plain-text version with full show details
-    plain_lines = [subject, "", f"Checked at: {now_str}", ""]
-    if changes:
-        plain_lines.append("Changes Detected:")
-        plain_lines.extend(f"  - {c}" for c in changes)
-        plain_lines.append("")
-    plain_lines.append("Current Showtimes:")
-    for vname, vshows in venue_groups.items():
-        plain_lines.append(f"\n{vname}")
-        for s in vshows:
-            cats = " | ".join(
-                f"{c.name} Rs.{c.price} ({_cat_status_label(c.status)})"
-                for c in s.categories
-            )
-            fmt = f" [{s.screen_attr}]" if s.screen_attr else ""
-            plain_lines.append(f"  {s.time}{fmt} - {cats}")
-    plain_lines.extend(["", "This is an automated alert from BMS Ticket Notifier."])
-    plain = "\n".join(plain_lines)
-
-    try:
-        resp = requests.post(
-            "https://api.resend.com/emails",
-            headers={
-                "Authorization": f"Bearer {api_key}",
-                "Content-Type": "application/json",
-            },
-            json={
-                "from": frm, "to": [to],
-                "subject": subject,
-                "text": plain, "html": html,
-            },
-            timeout=15,
-        )
-        if resp.status_code in (200, 201):
-            print(f"  ✅ Email sent to {to}")
-        else:
-            print(f"  ❌ Resend {resp.status_code}: {resp.text}")
-            sys.exit(1)
-    except requests.RequestException as e:
-        print(f"  ❌ Email failed: {e}")
-        sys.exit(1)
-
-
-# ──────────────────────────────────────────────────────────────────────
-# MAIN
-# ──────────────────────────────────────────────────────────────────────
-def main():
-    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    print(f"[{now_str}] BMS Ticket Checker — CI mode")
-
-    # Parse config
-    parsed = parse_bms_url(CONFIG["url"])
-    event_code = parsed["event_code"]
-    region_slug = parsed["region_slug"]
-    url_date = parsed.get("date_code", "")
-
-    if not event_code or not region_slug:
-        print("  ❌ Invalid BMS_URL. Could not extract event/region.")
-        sys.exit(1)
-
-    region_code, region_slug_r, lat, lon, geohash = resolve_region(
-        region_slug
-    )
-
-    # Determine dates to check
-    raw_dates = CONFIG["dates"].strip()
-    if raw_dates:
-        date_list = [d.strip() for d in raw_dates.split(",") if d.strip()]
-    elif url_date:
-        date_list = [url_date]
-    else:
-        date_list = [""]
-
-    print(f"  Event: {event_code}  Region: {region_code}  "
-          f"Dates: {date_list}")
-
-    # Fetch data for each date
-    all_shows = []
-    all_dates = []
-    movie_info = {"name": "Unknown", "language": ""}
-
-    for dc in date_list:
-        data = fetch_bms(event_code, dc, region_code,
-                         region_slug_r, lat, lon, geohash)
+def collect():
+    events = EVENTS.copy()
+    groups = {}
+    failed = False
+    checked = set()
+    while events:
+        code = next(iter(events))
+        fmt = events.pop(code)
+        checked.add(code)
+        data = fetch_bms(code, DATE, *resolve_region("salem"))
         if not data:
-            print(f"  ⚠️  No data for date {dc or '(default)'}")
+            failed = True
             continue
+        info = parse_movie_info(data)
+        body = data.get("data", {})
+        if (info["name"] != MOVIE or not info["language"].startswith("English")
+                or "showtimeWidgets" not in body):
+            print(code, "Unexpected movie, language or response")
+            failed = True
+            continue
+        selector = body.get("bottomSheetData", {}).get("format-selector", {})
+        for widget in selector.get("widgets", []):
+            if widget.get("text") != "English":
+                continue
+            for chip in widget.get("data", []):
+                meta = chip.get("cta", {}).get("additionalData", {})
+                other = meta.get("eventCode", "")
+                if (meta.get("language") == "English" and re.fullmatch(r"ET\d+", other)
+                        and other not in checked and other not in events):
+                    events[other] = chip.get("title", "English")
 
-        if movie_info["name"] == "Unknown":
-            movie_info = parse_movie_info(data)
+        shows = parse_shows(data)
+        print(code, fmt, len(shows), "Salem shows")
+        if not shows and body.get("errors", {}).get("search", {}).get("errorCode") != "1a.6b.1103":
+            print("Unrecognized empty response")
+            failed = True
+        for show in filter_shows(shows, "", _env("BMS_TIME"), DATE):
+            premium = infinity(fmt) or infinity(show.screen_attr) or infinity(info["language"])
+            rox = re.search(r"\bROX\b", show.venue_name, re.I)
+            if not (premium or rox):
+                continue
+            if not re.fullmatch(r"(?:[01]?\d|2[0-3])[0-5]\d", show.time_code):
+                print("Invalid show time", show.time)
+                failed = True
+                continue
+            venue = show.venue_code or show.venue_name
+            keys = ["rox"] if rox else []
+            if premium:
+                keys.append("iv:" + venue)
+            for key in keys:
+                groups.setdefault(key, []).append((show, code, fmt, premium))
+    return groups, failed
 
-        all_dates.extend(parse_dates(data))
-        all_shows.extend(parse_shows(data))
 
-    if not all_shows:
-        print("  ❌ No showtimes found.")
-        sys.exit(0)
+def update(state, groups):
+    """Keep independent earliest times, merging simultaneous ROX/IV alerts."""
+    watches = state.setdefault("watches", {})
+    pending = state.setdefault("pending", {})
+    for key, entries in groups.items():
+        show, code, fmt, premium = min(
+            entries, key=lambda e: (int(e[0].time_code), not is_open(e[0]), not e[3]))
+        time = int(show.time_code)
+        old = watches.get(key, {})
+        opened = is_open(show)
+        if time > old.get("time", 2400):
+            continue
+        if time == old.get("time") and (old["open"] or not opened):
+            continue
+        watches[key] = {"time": time, "open": opened}
+        # A newer alert supersedes any undelivered alert for this watch.
+        for ident, item in list(pending.items()):
+            if key in item["keys"]:
+                item["keys"].remove(key)
+                if not item["keys"]:
+                    del pending[ident]
+        ident = f"{code}:{show.venue_code or show.venue_name}:{time}:{opened}"
+        status = "BOOKING OPEN" if opened else "SHOW LISTED - availability unconfirmed"
+        label = f"Infinity Vision / {fmt}" if premium and not infinity(fmt) else fmt
+        link = f"https://in.bookmyshow.com/movies/salem/avengers-doomsday/buytickets/{code}/{DATE}"
+        text = (f"{status} | {MOVIE}\n{show.venue_name} | English {label}\n"
+                f"17 Dec 2026 | {show.time} IST\n{link}")
+        item = pending.setdefault(ident, {"text": text, "keys": [], "send": ["Slack", "Resend"]})
+        item["keys"].append(key)
 
-    print(f"  🎬 {movie_info['name']}  {movie_info['language']}")
 
-    # Apply filters
-    filtered = filter_shows(
-        all_shows,
-        CONFIG["theatre"],
-        CONFIG["time_period"],
-        CONFIG["dates"],
-    )
-    print(f"  📊 {len(filtered)} showtime(s) after filters")
+def deliver(channel, text):
+    if any(not _env(name) for name in CHANNEL_SECRETS[channel]):
+        print(channel, "delivery skipped due to missing configuration")
+        return False
+    try:
+        if channel == "Slack":
+            response = requests.post(_env("SLACK_WEBHOOK_URL"), json={"text": text}, timeout=15)
+            ok = response.status_code == 200 and response.text.strip() == "ok"
+        else:
+            response = requests.post(
+                "https://api.resend.com/emails",
+                headers={"Authorization": "Bearer " + _env("RESEND_API_KEY")},
+                json={"from": _env("RESEND_FROM_EMAIL"), "to": [_env("RESEND_TO_EMAIL")],
+                      "subject": text.splitlines()[0], "text": text}, timeout=15)
+            payload = response.json() if response.status_code == 200 else None
+            ok = isinstance(payload, dict) and bool(payload.get("id"))
+        print(channel, response.status_code, "accepted" if ok else "failed")
+        return ok
+    except (requests.RequestException, ValueError):
+        print(channel, "delivery failed")
+        return False
 
-    # Build state & detect changes
-    new_state = build_state(filtered, all_dates)
-    old_state = load_state()
 
-    changes = []
-    if old_state:
-        changes = detect_changes(old_state, new_state)
+def flush(state, disabled=()):
+    pending = state["pending"]
+    for ident, item in list(pending.items()):
+        for channel in item["send"].copy():
+            if channel not in disabled and deliver(channel, item["text"]):
+                item["send"].remove(channel)
+        if not item["send"]:
+            del pending[ident]
+    return any(c not in disabled for item in pending.values() for c in item["send"])
 
-    save_state(new_state)
 
-    if changes:
-        print(f"\n  ⚡ {len(changes)} change(s) detected:")
-        for c in changes:
-            print(f"     {c}")
-        send_email(
-            f"BMS Alert: {movie_info['name']} - {len(changes)} change(s)",
-            changes, filtered, movie_info,
-        )
-    else:
-        print("  ✅ No changes since last check.")
-
-    # Print current status
-    print(f"\n  Current status ({len(filtered)} shows):")
-    for s in filtered:
-        cats = ", ".join(
-            f"{c.name}=₹{c.price}({AVAIL_STATUS_MAP.get(c.status, ('?',''))[0]})"
-            for c in s.categories
-        )
-        fmt = f"|{s.screen_attr}" if s.screen_attr else ""
-        print(f"    {s.venue_name} — {s.time}{fmt} [{s.date_code}] — {cats}")
-
-    print("\n  Done.")
+def main():
+    if sys.argv[1:] not in ([], ["--test"], ["--dry-run"]):
+        raise SystemExit("Usage: main.py [--test | --dry-run]")
+    if "--dry-run" in sys.argv:
+        groups, failed = collect()
+        print("Matching watches:", list(groups))
+        return int(failed)
+    channels = list(CHANNEL_SECRETS)
+    if not any(_env(name) for name in CHANNEL_SECRETS["Resend"]):
+        print("::warning::Resend is unconfigured. Only Slack alerts are active.")
+        channels.remove("Resend")
+    missing = [name for c in channels for name in CHANNEL_SECRETS[c] if not _env(name)]
+    if missing:
+        print("Missing:", ", ".join(missing))
+        if all(any(name in missing for name in names) for names in CHANNEL_SECRETS.values()):
+            return 1
+    if "--test" in sys.argv:
+        return int(not all([deliver(c, "TEST | Avengers: Doomsday - Salem notification test")
+                            for c in channels]))
+    groups, failed = collect()
+    state = load_state()
+    if state.get("target") != DATE:
+        state = {"target": DATE}
+    update(state, groups)
+    pending = flush(state, CHANNEL_SECRETS.keys() - set(channels))
+    save_state(state)
+    return int(failed or pending or bool(missing))
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())
