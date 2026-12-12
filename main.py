@@ -25,18 +25,8 @@ def _env(name, default=""):
     return value or default
 
 
-# Full Slack incoming-webhook URL, including the secret path.
-# Stored as a GitHub secret. Never commit it.
-CHANNEL_SECRETS = {
-    "Slack": ("SLACK_WEBHOOK_URL",),
-    "Resend": ("RESEND_API_KEY", "RESEND_FROM_EMAIL", "RESEND_TO_EMAIL"),
-}
+STATE_FILE = _env("BMS_STATE_FILE", "bms_state.json")
 
-STATE_FILE = "bms_state.json"
-
-# ──────────────────────────────────────────────────────────────────────
-# CONSTANTS
-# ──────────────────────────────────────────────────────────────────────
 TIME_PERIODS = {
     "morning":   (0, 1200),
     "afternoon": (1200, 1600),
@@ -269,8 +259,9 @@ def load_state():
 
 
 def save_state(state):
-    with open(STATE_FILE, "w") as f:
+    with open(STATE_FILE + ".tmp", "w") as f:
         json.dump(state, f, indent=2)
+    os.replace(STATE_FILE + ".tmp", STATE_FILE)
 
 
 def is_open(show):
@@ -364,42 +355,28 @@ def update(state, groups):
         link = f"https://in.bookmyshow.com/movies/salem/avengers-doomsday/buytickets/{code}/{DATE}"
         text = (f"{status} | {MOVIE}\n{show.venue_name} | English {label}\n"
                 f"17 Dec 2026 | {show.time} IST\n{link}")
-        item = pending.setdefault(ident, {"text": text, "keys": [], "send": ["Slack", "Resend"]})
+        item = pending.setdefault(ident, {"text": text, "keys": []})
         item["keys"].append(key)
 
 
-def deliver(channel, text):
-    if any(not _env(name) for name in CHANNEL_SECRETS[channel]):
-        print(channel, "delivery skipped due to missing configuration")
-        return False
+def deliver(text):
     try:
-        if channel == "Slack":
-            response = requests.post(_env("SLACK_WEBHOOK_URL"), json={"text": text}, timeout=15)
-            ok = response.status_code == 200 and response.text.strip() == "ok"
-        else:
-            response = requests.post(
-                "https://api.resend.com/emails",
-                headers={"Authorization": "Bearer " + _env("RESEND_API_KEY")},
-                json={"from": _env("RESEND_FROM_EMAIL"), "to": [_env("RESEND_TO_EMAIL")],
-                      "subject": text.splitlines()[0], "text": text}, timeout=15)
-            payload = response.json() if response.status_code == 200 else None
-            ok = isinstance(payload, dict) and bool(payload.get("id"))
-        print(channel, response.status_code, "accepted" if ok else "failed")
+        response = requests.post(_env("SLACK_WEBHOOK_URL"), json={"text": text},
+                                 timeout=15, allow_redirects=False)
+        ok = response.status_code == 200 and response.text.strip() == "ok"
+        print("Slack", response.status_code, "accepted" if ok else "failed")
         return ok
-    except (requests.RequestException, ValueError):
-        print(channel, "delivery failed")
+    except requests.RequestException:
+        print("Slack delivery failed")
         return False
 
 
-def flush(state, disabled=()):
+def flush(state):
     pending = state["pending"]
     for ident, item in list(pending.items()):
-        for channel in item["send"].copy():
-            if channel not in disabled and deliver(channel, item["text"]):
-                item["send"].remove(channel)
-        if not item["send"]:
+        if deliver(item["text"]):
             del pending[ident]
-    return any(c not in disabled for item in pending.values() for c in item["send"])
+    return bool(pending)
 
 
 def main():
@@ -409,26 +386,19 @@ def main():
         groups, failed = collect()
         print("Matching watches:", list(groups))
         return int(failed)
-    channels = list(CHANNEL_SECRETS)
-    if not any(_env(name) for name in CHANNEL_SECRETS["Resend"]):
-        print("::warning::Resend is unconfigured. Only Slack alerts are active.")
-        channels.remove("Resend")
-    missing = [name for c in channels for name in CHANNEL_SECRETS[c] if not _env(name)]
-    if missing:
-        print("Missing:", ", ".join(missing))
-        if all(any(name in missing for name in names) for names in CHANNEL_SECRETS.values()):
-            return 1
+    if not _env("SLACK_WEBHOOK_URL"):
+        print("Missing SLACK_WEBHOOK_URL")
+        return 1
     if "--test" in sys.argv:
-        return int(not all([deliver(c, "TEST | Avengers: Doomsday - Salem notification test")
-                            for c in channels]))
+        return int(not deliver("TEST | Avengers: Doomsday - Salem notification test"))
     groups, failed = collect()
     state = load_state()
     if state.get("target") != DATE:
         state = {"target": DATE}
     update(state, groups)
-    pending = flush(state, CHANNEL_SECRETS.keys() - set(channels))
+    pending = flush(state)
     save_state(state)
-    return int(failed or pending or bool(missing))
+    return int(failed or pending)
 
 
 if __name__ == "__main__":

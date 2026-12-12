@@ -2,8 +2,6 @@ import unittest
 from unittest.mock import patch, Mock
 import main as m
 
-SECRETS = {key: "fake" for names in m.CHANNEL_SECRETS.values() for key in names}
-
 
 def entry(time="0400", status="0", venue="ROX", premium=False):
     show = m.ShowInfo(venue, venue, "123", m.DATE, time, time, "",
@@ -40,7 +38,7 @@ class Alerts(unittest.TestCase):
         self.assertTrue(m.infinity("MS INFVSN 2D"))
         self.assertTrue(m.infinity("MS-Infinity Vsn 3d"))
 
-    @patch("main.deliver", side_effect=[True, False, True])
+    @patch("main.deliver", side_effect=[False, True])
     def test_retry(self, send):
         state = {}
         groups = {"rox": [entry()]}
@@ -48,39 +46,22 @@ class Alerts(unittest.TestCase):
         self.assertTrue(m.flush(state))
         m.update(state, groups)
         self.assertFalse(m.flush(state))
-        self.assertEqual([c.args[0] for c in send.call_args_list], ["Slack", "Resend", "Resend"])
+        self.assertEqual(send.call_count, 2)
 
-    @patch.dict("os.environ", SECRETS, clear=True)
+    @patch.dict("os.environ", {"SLACK_WEBHOOK_URL": "fake"}, clear=True)
     @patch("main.requests.post")
     def test_transport(self, post):
         post.return_value = Mock(status_code=200, text="ok")
-        post.return_value.json.return_value = {"id": "mail"}
-        self.assertTrue(m.deliver("Slack", "test"))
-        self.assertTrue(m.deliver("Resend", "test"))
+        self.assertTrue(m.deliver("test"))
         post.return_value.status_code = 400
-        self.assertFalse(m.deliver("Slack", "test"))
+        self.assertFalse(m.deliver("test"))
 
     @patch("main.sys.argv", ["main.py"])
-    @patch("main.collect", return_value=({"rox": [entry()]}, False))
-    @patch("main.save_state")
-    @patch("main.load_state", return_value={})
-    @patch("main.requests.post")
-    def test_missing_channel_retries_only_that_channel(self, post, load, save, collect):
-        post.return_value = Mock(status_code=200, text="ok")
-        post.return_value.json.return_value = {"id": "mail"}
-        for missing, channel in [("SLACK_WEBHOOK_URL", "Slack"), ("RESEND_API_KEY", "Resend")]:
-            load.return_value = {}
-            post.reset_mock()
-            with patch.dict("os.environ", {**SECRETS, missing: ""}, clear=True):
-                self.assertEqual(m.main(), 1)
-                post.assert_called_once()
-                state = save.call_args.args[0]
-                self.assertEqual(next(iter(state["pending"].values()))["send"], [channel])
-            load.return_value = state
-            with patch.dict("os.environ", SECRETS, clear=True):
-                self.assertEqual(m.main(), 0)
-                self.assertEqual(post.call_count, 2)
-                self.assertEqual(state["pending"], {})
+    @patch.dict("os.environ", {}, clear=True)
+    @patch("main.collect")
+    def test_missing_webhook(self, collect):
+        self.assertEqual(m.main(), 1)
+        collect.assert_not_called()
 
     @patch("main.sys.argv", ["main.py", "--test"])
     @patch.dict("os.environ", {"SLACK_WEBHOOK_URL": "fake"}, clear=True)

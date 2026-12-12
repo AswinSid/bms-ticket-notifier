@@ -1,59 +1,21 @@
 name: BMS Ticket Checker
 
 on:
-  schedule:
-    - cron: '3-59/5 * * * *'
   workflow_dispatch:
-    inputs:
-      test:
-        description: Send test alerts without changing show history
-        type: boolean
-        default: false
 
-concurrency:
-  group: bms-ticket-checker
-  cancel-in-progress: false
+permissions:
+  contents: read
 
 jobs:
-  check-tickets:
+  test-slack:
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    permissions:
-      contents: write
-
     steps:
-      - name: Checkout
-        uses: actions/checkout@v6
-
-      - name: Set up uv
-        uses: astral-sh/setup-uv@v7
+      - uses: actions/checkout@v6
+      - uses: astral-sh/setup-uv@v7
         with:
           python-version: '3.14'
-
-      - name: Install dependencies
-        run: uv sync --frozen
-
-      - name: Run checker
+      - name: Send Slack test without checking tickets
         env:
           SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
-          RESEND_API_KEY: ${{ secrets.RESEND_API_KEY }}
-          RESEND_TO_EMAIL: ${{ secrets.RESEND_TO_EMAIL }}
-          RESEND_FROM_EMAIL: ${{ secrets.RESEND_FROM_EMAIL }}
-          TEST_ALERT: ${{ inputs.test }}
-        run: |
-          if [ "$TEST_ALERT" = "true" ]; then
-            uv run --frozen python main.py --test
-          else
-            uv run --frozen python main.py
-          fi
-
-      - name: Commit updated state
-        if: ${{ !cancelled() && !inputs.test }}
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add bms_state.json
-          if ! git diff --cached --quiet; then
-            git commit -m "chore: update bms_state.json [skip ci]"
-            git push
-          fi
+        run: uv run --frozen python main.py --test
