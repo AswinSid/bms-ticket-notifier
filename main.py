@@ -428,7 +428,15 @@ def main():
             rotation = state.setdefault("rotation", {}) if "--rotate" in sys.argv else None
             groups, failed = collect(rotation)
             if not failed:
-                print("Matching watches:", ", ".join(groups) or "none for this check")
+                # Log one record per screening, even when two watches match.
+                matches = {}
+                for key, entries in groups.items():
+                    for show, code, fmt, premium in entries:
+                        ident = (code, show.venue_name, show.session_id, show.time_code)
+                        matches[ident] = dict(venue=show.venue_name, time=show.time,
+                                              rox=bool(re.search(r"\bROX\b", show.venue_name, re.I)),
+                                              iv=premium, bookable=is_open(show))
+                print("Matches", json.dumps(list(matches.values())))
         except AccessPaused as exc:
             state["pause_until"] = time.time() + exc.args[0]
             print("BookMyShow paused for", exc.args[0], "seconds")
