@@ -55,7 +55,7 @@ def detail(hits):
     if not hits:
         return "No match" if hits == [] else "-"
     first = min(hits, key=lambda h: (not h["bookable"], not h["rox"], not h["iv"]))
-    name = "ROX" if first["rox"] else first["venue"].split(":")[0][:14]
+    name = (first.get("screen") or "ROX ?") if first["rox"] else first["venue"].split(":")[0][:14]
     extra = f" +{len(hits)-1}" if len(hits) > 1 else ""
     return f"{name} {first['time']}{extra}"
 
@@ -79,32 +79,38 @@ def render(rows, now, width, height):
     for r in rows:
         if r["fmt"] not in ("-", "Test"):
             latest[r["fmt"]] = r
-    for fmt in ("Infinity Vision 3D", "Infinity Vision 2D", "3D", "2D"):
-        r = latest.get(fmt)
-        iv = fmt.startswith("Infinity")
-        label = "ROX  /  " + fmt
-        result, shade, checked = "Awaiting check", MUTED, "--:--:--"
-        if r:
-            checked = r["stamp"][11:]
-            if (now - datetime.fromisoformat(r["stamp"])).total_seconds() > 600:
-                result, shade = "Out of date", RED
-            elif r["hits"] is not None:
-                hits = [h for h in r["hits"] if h["rox"]]
-                if hits:
-                    h = next((h for h in hits if h["bookable"]), hits[0])
-                    result = ("BOOK NOW  " if h["bookable"] else "LISTED  ") + h["time"]
-                    shade = GREEN if h["bookable"] else GOLD
-                else:
-                    result, shade = "No listing", WHITE
-            else:
-                result = r["status"] if r["status"] != "OK" else "No details"
-        if iv and shade == WHITE:
-            shade = CYAN
-        line(f"{label:<29}{result:<24} {checked}", shade, iv)
+    rooms = {f"Screen {i}": [] for i in range(1, 5)}
+    unspecified = "Screen not specified"
+    fresh = set()
+    for fmt, r in latest.items():
+        if (now - datetime.fromisoformat(r["stamp"])).total_seconds() > 600 or r["hits"] is None:
+            continue
+        fresh.add(fmt)
+        for h in r["hits"]:
+            if h["rox"]:
+                rooms.setdefault(h.get("screen") or unspecified, []).append((h, fmt, r))
+    complete = {"3D", "2D", "Infinity Vision 3D", "Infinity Vision 2D"} <= fresh
+    line("ROX DNC   /   AUDITORIUM      EARLIEST ENGLISH SHOW      FORMAT", CYAN, True)
+    line("Reported names: Space, Ripple, Skyline  |  Number mapping unverified", MUTED)
+    for room, entries in rooms.items():
+        if entries:
+            h, fmt, r = min(entries, key=lambda e: (e[0].get("hhmm", 2400), not e[0]["bookable"]))
+            result = ("BOOK NOW  " if h["bookable"] else "LISTED  ") + h["time"]
+            if h["iv"] and "Infinity" not in fmt:
+                fmt = "Infinity Vision " + fmt
+            line(f"{room[:28]:<30}{result:<27}{fmt}  {r['stamp'][11:]}", GREEN if h["bookable"] else GOLD, True)
+        else:
+            result = "No assigned show" if complete else "Awaiting full scan"
+            if rooms.get(unspecified) or len(rooms) > 4:
+                result = "Number not confirmed"
+            line(f"{room:<30}{result}", WHITE)
+    if not rooms.get(unspecified):
+        line("No listing with an unspecified screen" if complete else "Checking for shows without screen numbers", MUTED)
+    line("Last 10 min  /  " + (", ".join(sorted(fresh)) or "waiting"), CYAN)
     line("-" * width, MUTED)
     line("RECENT CHECKS    /    Newest first    /    Salem totals include all venues", CYAN, True)
     line("TIME       ENGLISH FORMAT       SALEM   RESULT      MATCH / SLACK", WHITE, True)
-    for r in reversed(rows[-max(1, height-13):]):
+    for r in reversed(rows[-max(1, height-len(out)-3):]):
         hits = r["hits"]
         result = r["status"]
         if result == "OK" and hits:

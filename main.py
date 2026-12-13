@@ -72,6 +72,33 @@ class ShowInfo:
     availability: str = ""
     enabled: bool = True
     categories: list[CatInfo] = field(default_factory=list)
+    auditorium: str = ""
+
+
+def auditorium(st):
+    """Only trust explicit labels. Two ROX auditoriums share each sound system."""
+    sources = (st.get("additionalData", {}), st)
+    name = ""
+    for source in sources:
+        for field in ("screenNumber", "screenNo", "audiNumber", "audiNo",
+                      "screenName", "audiName", "auditoriumName", "screenAttr", "attributes"):
+            value = str(source.get(field) or "").strip()
+            named = re.fullmatch(r"(?:screen\s*[-: ]*)?(space|ripple|skyline)(?:\s*[-|/]\s*.*)?", value, re.I)
+            if named:
+                return named[1].title()
+            match = re.search(r"\b(?:screen|audi(?:torium)?|hall)\s*[-:#]?\s*0?([1-4])\b", value, re.I)
+            if match:
+                return "Screen " + match[1]
+            if field not in ("screenAttr", "attributes") and re.fullmatch("0?[1-4]", value):
+                return "Screen " + value[-1]
+            if (field.endswith("Name") and value and not re.search(
+                    r"dolby|atmos|7\.1|infinity|[24]k|^[23]d$", value, re.I)):
+                name = value[:40]
+    return name
+
+
+def is_rox(show):
+    return show.venue_code == "RDTS" or bool(re.search(r"\bROX\b", show.venue_name, re.I))
 
 def resolve_region(slug):
     key = (slug or "").lower().strip()
@@ -189,6 +216,7 @@ def parse_shows(data):
                         date_code = str(sa["showDateTime"])[:8]
 
                     show = ShowInfo(
+                        auditorium=auditorium(st),
                         venue_code=vcode,
                         venue_name=vname,
                         session_id=sa.get("sessionId", ""),
@@ -324,7 +352,7 @@ def collect(rotation=None):
             failed = True
         for show in filter_shows(shows, "", _env("BMS_TIME"), DATE):
             premium = infinity(fmt) or infinity(show.screen_attr) or infinity(info["language"])
-            rox = re.search(r"\bROX\b", show.venue_name, re.I)
+            rox = is_rox(show)
             if not (premium or rox):
                 continue
             if not re.fullmatch(r"(?:[01]?\d|2[0-3])[0-5]\d", show.time_code):
@@ -332,9 +360,10 @@ def collect(rotation=None):
                 failed = True
                 continue
             venue = show.venue_code or show.venue_name
-            keys = ["rox"] if rox else []
+            room = ":" + show.auditorium.casefold() if rox and show.auditorium else ""
+            keys = ["rox" + room] if rox else []
             if premium:
-                keys.append("iv:" + venue)
+                keys.append("iv:" + venue + room)
             for key in keys:
                 groups.setdefault(key, []).append((show, code, fmt, premium))
     return groups, failed
@@ -361,11 +390,15 @@ def update(state, groups):
                 item["keys"].remove(key)
                 if not item["keys"]:
                     del pending[ident]
-        ident = f"{code}:{show.venue_code or show.venue_name}:{time}:{opened}"
+        ident = f"{code}:{show.venue_code or show.venue_name}:{show.auditorium}:{time}:{opened}"
         status = "BOOKING OPEN" if opened else "SHOW LISTED - availability unconfirmed"
         label = f"Infinity Vision / {fmt}" if premium and not infinity(fmt) else fmt
         link = f"https://in.bookmyshow.com/movies/salem/avengers-doomsday/buytickets/{code}/{DATE}"
-        text = (f"{status} | {MOVIE}\n{show.venue_name} | English {label}\n"
+        room = (show.auditorium or "Screen not specified") if is_rox(show) else ""
+        if room and isinstance(show.screen_attr, str) and show.screen_attr and room != show.screen_attr:
+            room += " / " + show.screen_attr
+        venue = show.venue_name + (" | " + room if room else "")
+        text = (f"{status} | {MOVIE}\n{venue} | English {label}\n"
                 f"17 Dec 2026 | {show.time} IST\n{link}")
         item = pending.setdefault(ident, {"text": text, "keys": []})
         item["keys"].append(key)
@@ -430,11 +463,12 @@ def main():
             if not failed:
                 # Log one record per screening, even when two watches match.
                 matches = {}
-                for key, entries in groups.items():
+                for entries in groups.values():
                     for show, code, fmt, premium in entries:
-                        ident = (code, show.venue_name, show.session_id, show.time_code)
+                        ident = (code, show.venue_name, show.auditorium, show.session_id, show.time_code)
                         matches[ident] = dict(venue=show.venue_name, time=show.time,
-                                              rox=bool(re.search(r"\bROX\b", show.venue_name, re.I)),
+                                              rox=is_rox(show), screen=show.auditorium,
+                                              hhmm=int(show.time_code), attr=show.screen_attr,
                                               iv=premium, bookable=is_open(show))
                 print("Matches", json.dumps(list(matches.values())))
         except AccessPaused as exc:

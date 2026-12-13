@@ -103,3 +103,29 @@ class Alerts(unittest.TestCase):
             m.collect({})
         self.assertEqual(error.exception.args, (3600,))
         get.assert_called_once()
+
+    def test_screen_labels(self):
+        for n in range(1, 5):
+            self.assertEqual(m.auditorium({"additionalData": {"screenNo": n}}), f"Screen {n}")
+        self.assertEqual(m.auditorium({"screenAttr": "Screen Ripple"}), "Ripple")
+        self.assertEqual(m.auditorium({"screenAttr": "4K DOLBY ATMOS"}), "")
+        self.assertEqual(m.auditorium({"screenAttr": "DOLBY 7.1"}), "")
+
+    @patch("main.fetch_bms")
+    @patch("main.parse_movie_info", return_value={"name": m.MOVIE, "language": "English"})
+    def test_four_rooms_same_time(self, info, fetch):
+        card = {"type": "venue-card", "additionalData": {"venueCode": "RDTS", "venueName": "ROX"},
+                "showtimes": [{"title": "04:00 AM", "additionalData": {
+                    "showDateCode": m.DATE, "showTimeCode": "0400", "screenName": f"Screen {n}"}}
+                    for n in range(1, 5)]}
+        fetch.return_value = {"data": {"showtimeWidgets": [{"type": "groupList", "data": [
+            {"type": "venueGroup", "data": [card]}]}]}}
+        groups, failed = m.collect({"ET00526287": "Infinity Vision 2D"})
+        self.assertFalse(failed)
+        state = {}
+        m.update(state, groups)
+        self.assertEqual(len(state["pending"]), 4)
+        self.assertIn("Screen 4", list(state["pending"].values())[-1]["text"])
+        state["pending"].clear()
+        m.update(state, groups)
+        self.assertEqual(state["pending"], {})

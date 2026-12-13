@@ -50,3 +50,9 @@ uv run --frozen python main.py --dry-run
 Exit 0 means the check succeeded. Inspect the log for failures. The state.json file beside the log tracks earliest times and pending alerts. Failed Slack deliveries retry on subsequent runs. To stop early, run Disable-ScheduledTask -TaskName BMS-Salem-20261217.
 
 The checker polls English 2D (ET00439706), 3D (ET00526289), Infinity Vision 2D (ET00526287) and Infinity Vision 3D (ET00526306). It also follows English events advertised in the Salem format selector. It uses BookMyShow labels and event IDs. It cannot verify extra footage, certify a screen, or detect a premium show that BookMyShow leaves unlabelled.
+
+## ROX auditorium tracking
+
+[BookMyShow lists ROX Salem as RDTS](https://in.bookmyshow.com/cinemas/salem/rox-dnc-theatres-salem/buytickets/RDTS/20261213). The four movie formats are search inputs. The dashboard combines the latest results by explicit auditorium label. [AV Today](https://avtodaymag.com/rox-dnc-in-salem-a-state-of-the-art-cinematic-experience/) reports four auditoriums with two sharing each sound system. Audio alone cannot identify a room.
+
+Local accounts mention [Space and Ripple](https://www.reddit.com/r/SalemTN/comments/1we1aar/salem_best_theatre/) and [Skyline](https://www.reddit.com/r/SalemTN/comments/1xkw22u/best_theatre_in_salem/). These are unverified names, not a numbered seating plan. Named listings appear separately when their numbers are unknown. When no auditorium is given, the earliest unnamed ROX show is tracked separately, with the original audio label in Slack when available. Infinity Vision remains independently monitored across Salem.

@@ -23,11 +23,11 @@ class Dashboard(unittest.TestCase):
     def test_failure(self):
         screen = self.screen("Starting check", "HTTP 403", "BookMyShow paused for 1800 seconds", "Exit 1")
         self.assertIn("PAUSED", screen)
-        self.assertNotIn("No listing", screen)
+        self.assertIn("Awaiting full scan", screen)
 
     def test_other_venue(self):
         screen = self.screen("Starting check", "ET00526306 Infinity Vision 3D 1 Salem shows",
             'Matches [{"rox":false,"iv":true,"venue":"INOX","time":"07:00 AM","bookable":false}]',
             "Exit 0")
-        self.assertIn("No listing", screen)
+        self.assertIn("Screen 4", screen)
         self.assertIn("INOX 07:00 AM", screen)
