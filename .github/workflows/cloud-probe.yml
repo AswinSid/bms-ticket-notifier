@@ -1,0 +1,26 @@
+name: Salem live cloud check
+on:
+  push:
+    branches: [codex/cloud-check]
+permissions:
+  contents: read
+jobs:
+  fetch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v7
+        with:
+          python-version: '3.14'
+      - name: Verify one real English showtime response without sending alerts
+        run: |
+          uv run --frozen python - <<'PY'
+          import main
+          groups, failed = main.collect(dict(main.EVENTS))
+          if failed:
+              raise SystemExit("No valid listing response")
+          print("Matched watches:", len(groups))
+          PY

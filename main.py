@@ -1,16 +1,21 @@
 """Check English Avengers: Doomsday listings in Salem once."""
 import os
+from datetime import datetime
 import re
 import sys
 import time
 import json
+from pathlib import Path
 from dataclasses import dataclass, field
 import requests
 
 # ──────────────────────────────────────────────────────────────────────
 # CONFIGURATION — edit these or set via env vars
 # ──────────────────────────────────────────────────────────────────────
+ROX_NAMES = json.loads(Path(__file__).with_name("rox.json").read_text(encoding="utf8"))
+ROX_ALIASES = {name.casefold(): key for key, name in ROX_NAMES.items()}
 DATE = "20261217"
+LATER = ("20261218", "20261219", "20261220")
 MOVIE = "Avengers: Doomsday"
 EVENTS = {
     "ET00526289": "3D",
@@ -83,9 +88,9 @@ def auditorium(st):
         for field in ("screenNumber", "screenNo", "audiNumber", "audiNo",
                       "screenName", "audiName", "auditoriumName", "screenAttr", "attributes"):
             value = str(source.get(field) or "").strip()
-            named = re.fullmatch(r"(?:screen\s*[-: ]*)?(space|ripple|skyline)(?:\s*[-|/]\s*.*)?", value, re.I)
-            if named:
-                return named[1].title()
+            named = re.fullmatch(r"(?:screen\s*[-: ]*)?([a-z]+)(?:\s*[-|/]\s*.*)?", value, re.I)
+            if named and named[1].casefold() in ROX_ALIASES:
+                return ROX_ALIASES[named[1].casefold()]
             match = re.search(r"\b(?:screen|audi(?:torium)?|hall)\s*[-:#]?\s*0?([1-4])\b", value, re.I)
             if match:
                 return "Screen " + match[1]
@@ -310,7 +315,22 @@ def infinity(label):
     return bool(re.search(r"inf(?:inity|inite)?[\s-]*v(?:ision|sn)", str(label), re.I))
 
 
-def collect(rotation=None):
+def next_scan(state, today):
+    later = [day for day in LATER if day >= today]
+    if not later:
+        return None
+    # Separate cursors prevent the four formats from locking to the same date.
+    if today <= DATE and state.get("primary_runs", 0) < 4:
+        state["primary_runs"] = state.get("primary_runs", 0) + 1
+        return DATE, state.setdefault("rotation", {})
+    state["primary_runs"] = 0
+    day = min(later, key=lambda d: state.get("last_scan", {}).get(d, 0))
+    state["scan_number"] = state.get("scan_number", 0) + 1
+    state.setdefault("last_scan", {})[day] = state["scan_number"]
+    return day, state.setdefault("later_rotations", {}).setdefault(day, {})
+
+
+def collect(rotation=None, day=DATE):
     events = EVENTS.copy() if rotation is None else rotation
     if not events:
         events.update(EVENTS)
@@ -323,7 +343,7 @@ def collect(rotation=None):
         checked.add(code)
         if rotation is not None:
             events[code] = fmt
-        data = fetch_bms(code, DATE, *resolve_region("salem"))
+        data = fetch_bms(code, day, *resolve_region("salem"))
         if not data:
             failed = True
             continue
@@ -350,7 +370,7 @@ def collect(rotation=None):
         if not shows and body.get("errors", {}).get("search", {}).get("errorCode") != "1a.6b.1103":
             print("Unrecognized empty response")
             failed = True
-        for show in filter_shows(shows, "", _env("BMS_TIME"), DATE):
+        for show in filter_shows(shows, "", _env("BMS_TIME") if day == DATE else "", day):
             premium = infinity(fmt) or infinity(show.screen_attr) or infinity(info["language"])
             rox = is_rox(show)
             if not (premium or rox):
@@ -360,6 +380,11 @@ def collect(rotation=None):
                 failed = True
                 continue
             venue = show.venue_code or show.venue_name
+            if day in LATER:
+                session = show.session_id or f"{show.time_code}:{show.auditorium}"
+                groups.setdefault(f"once:{day}:{venue}:{code}:{session}", []).append(
+                    (show, code, fmt, premium))
+                continue
             room = ":" + show.auditorium.casefold() if rox and show.auditorium else ""
             keys = ["rox" + room] if rox else []
             if premium:
@@ -379,6 +404,9 @@ def update(state, groups):
         time = int(show.time_code)
         old = watches.get(key, {})
         opened = is_open(show)
+        once = show.date_code in LATER
+        if once and old:
+            continue
         if time > old.get("time", 2400):
             continue
         if time == old.get("time") and (old["open"] or not opened):
@@ -391,16 +419,22 @@ def update(state, groups):
                 if not item["keys"]:
                     del pending[ident]
         ident = f"{code}:{show.venue_code or show.venue_name}:{show.auditorium}:{time}:{opened}"
+        if once:
+            ident = key
         status = "BOOKING OPEN" if opened else "SHOW LISTED - availability unconfirmed"
         label = f"Infinity Vision / {fmt}" if premium and not infinity(fmt) else fmt
-        link = f"https://in.bookmyshow.com/movies/salem/avengers-doomsday/buytickets/{code}/{DATE}"
+        link = f"https://in.bookmyshow.com/movies/salem/avengers-doomsday/buytickets/{code}/{show.date_code}"
         room = (show.auditorium or "Screen not specified") if is_rox(show) else ""
+        if room in ROX_NAMES:
+            room += f" ({ROX_NAMES[room]}, reported)"
         if room and isinstance(show.screen_attr, str) and show.screen_attr and room != show.screen_attr:
             room += " / " + show.screen_attr
         venue = show.venue_name + (" | " + room if room else "")
         text = (f"{status} | {MOVIE}\n{venue} | English {label}\n"
-                f"17 Dec 2026 | {show.time} IST\n{link}")
+                f"{show.date_code[-2:]} Dec 2026 | {show.time} IST\n{link}")
         item = pending.setdefault(ident, {"text": text, "keys": []})
+        if once:
+            item["copies"] = 1
         item["keys"].append(key)
 
 
@@ -417,6 +451,8 @@ def deliver(text):
 
 
 def notify(item):
+    if item.get("copies") == 1:
+        return deliver(item["text"])
     start = item.get("sent", 0)
     for index in range(start, 3):
         if index > start:
@@ -429,7 +465,12 @@ def notify(item):
 
 def flush(state):
     pending = state["pending"]
-    for ident, item in list(pending.items()):
+    singles = 0
+    for ident, item in sorted(pending.items(), key=lambda pair: pair[1].get("copies") == 1):
+        if item.get("copies") == 1:
+            if singles:
+                time.sleep(1)
+            singles += 1
         if notify(item):
             del pending[ident]
     return bool(pending)
@@ -458,8 +499,12 @@ def main():
         print("BookMyShow cooldown in effect")
     else:
         try:
-            rotation = state.setdefault("rotation", {}) if "--rotate" in sys.argv else None
-            groups, failed = collect(rotation)
+            scan = next_scan(state, datetime.now().strftime("%Y%m%d")) if "--rotate" in sys.argv else (DATE, None)
+            if scan is None:
+                return 0
+            day, rotation = scan
+            print("Scan date", day)
+            groups, failed = collect(rotation, day)
             if not failed:
                 # Log one record per screening, even when two watches match.
                 matches = {}
