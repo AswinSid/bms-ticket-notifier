@@ -13,7 +13,7 @@ try {
     $options = @('--rotate')
     if ($TestAlert) { $options = @('--test') }
     & "$PSScriptRoot\.venv\Scripts\python.exe" "$PSScriptRoot\main.py" @options 2>&1 |
-        ForEach-Object { Add-Content $log $_ -Encoding UTF8 }
+        ForEach-Object { Add-Content $log "$(Get-Date -Format s) $_" -Encoding UTF8 }
     $result = $LASTEXITCODE
     Add-Content $log "$(Get-Date -Format s) Exit $result" -Encoding UTF8
     exit $result

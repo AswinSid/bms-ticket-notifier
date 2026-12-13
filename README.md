@@ -36,6 +36,10 @@ powershell.exe -NoProfile -File .\install-task.ps1
 
 ## 3. Verify or stop
 
+Double-click **Live Status.cmd** to follow the timestamped local log. The panel shows Salem totals and whether the current format matched a watch. Closing it leaves the scheduled checker running. Reopen it after signing in again. The window warns after 150 seconds without new log entries.
+
+The task uses pythonw.exe and background.pyw so individual checks do not open a console. After updating an older installation, run install-task.ps1 once to register the new launcher.
+
 ~~~powershell
 Get-ScheduledTaskInfo -TaskName BMS-Salem-20261217
 Get-Content "$env:LOCALAPPDATA\BMS-Salem-20261217\checks.log" -Tail 12

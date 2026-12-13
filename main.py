@@ -427,6 +427,8 @@ def main():
         try:
             rotation = state.setdefault("rotation", {}) if "--rotate" in sys.argv else None
             groups, failed = collect(rotation)
+            if not failed:
+                print("Matching watches:", ", ".join(groups) or "none for this check")
         except AccessPaused as exc:
             state["pause_until"] = time.time() + exc.args[0]
             print("BookMyShow paused for", exc.args[0], "seconds")

@@ -6,7 +6,7 @@ if ($start -ge $end) { throw 'Monitoring period has ended.' }
 if (!(Test-Path "$env:LOCALAPPDATA\$name\slack.dpapi")) { throw 'Configure the encrypted webhook first.' }
 $trigger = New-ScheduledTaskTrigger -Once -At $start -RepetitionInterval (New-TimeSpan -Minutes 1) -RepetitionDuration ($end - $start)
 $trigger.EndBoundary = $end.ToString('s')
-$action = New-ScheduledTaskAction -Execute "$PSHOME\powershell.exe" -Argument ('-WindowStyle Hidden -NoProfile -NonInteractive -File "' + $PSScriptRoot + '\run-local.ps1"') -WorkingDirectory $PSScriptRoot
+$action = New-ScheduledTaskAction -Execute "$PSScriptRoot\.venv\Scripts\pythonw.exe" -Argument '-I background.pyw' -WorkingDirectory $PSScriptRoot
 $user = [Security.Principal.WindowsIdentity]::GetCurrent().Name
 $principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Limited
 $settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Minutes 4)
