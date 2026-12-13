@@ -2,6 +2,7 @@
 import os
 import re
 import sys
+import time
 import json
 from dataclasses import dataclass, field
 import requests
@@ -88,6 +89,10 @@ API_URL = (
 )
 
 
+class AccessPaused(Exception):
+    pass
+
+
 def fetch_bms(event_code, date_code, region_code, region_slug,
               lat, lon, geohash):
     headers = {
@@ -125,10 +130,13 @@ def fetch_bms(event_code, date_code, region_code, region_slug,
     }
     try:
         resp = requests.get(API_URL, headers=headers,
-                            params=params, timeout=15)
+                            params=params, timeout=15, allow_redirects=False)
         if resp.status_code == 200:
             return resp.json()
         print(f"  HTTP {resp.status_code}")
+        if resp.status_code in (403, 429):
+            delay = resp.headers.get("Retry-After", "")
+            raise AccessPaused(max(1800, int(delay) if delay.isdigit() else 0))
     except requests.RequestException as e:
         print(f"  Request failed: {e}")
     return None
@@ -274,15 +282,19 @@ def infinity(label):
     return bool(re.search(r"inf(?:inity|inite)?[\s-]*v(?:ision|sn)", str(label), re.I))
 
 
-def collect():
-    events = EVENTS.copy()
+def collect(rotation=None):
+    events = EVENTS.copy() if rotation is None else rotation
+    if not events:
+        events.update(EVENTS)
     groups = {}
     failed = False
     checked = set()
-    while events:
+    while events and (rotation is None or not checked):
         code = next(iter(events))
         fmt = events.pop(code)
         checked.add(code)
+        if rotation is not None:
+            events[code] = fmt
         data = fetch_bms(code, DATE, *resolve_region("salem"))
         if not data:
             failed = True
@@ -371,30 +383,54 @@ def deliver(text):
         return False
 
 
+def notify(item):
+    start = item.get("sent", 0)
+    for index in range(start, 3):
+        if index > start:
+            time.sleep(5)
+        if not deliver(f"[{index + 1}/3] {item['text']}"):
+            return False
+        item["sent"] = index + 1
+    return True
+
+
 def flush(state):
     pending = state["pending"]
     for ident, item in list(pending.items()):
-        if deliver(item["text"]):
+        if notify(item):
             del pending[ident]
     return bool(pending)
 
 
 def main():
-    if sys.argv[1:] not in ([], ["--test"], ["--dry-run"]):
-        raise SystemExit("Usage: main.py [--test | --dry-run]")
+    if sys.argv[1:] not in ([], ["--test"], ["--dry-run"], ["--rotate"]):
+        raise SystemExit("Usage: main.py [--test | --dry-run | --rotate]")
     if "--dry-run" in sys.argv:
-        groups, failed = collect()
+        try:
+            groups, failed = collect()
+        except AccessPaused:
+            return 1
         print("Matching watches:", list(groups))
         return int(failed)
     if not _env("SLACK_WEBHOOK_URL"):
         print("Missing SLACK_WEBHOOK_URL")
         return 1
     if "--test" in sys.argv:
-        return int(not deliver("TEST | Avengers: Doomsday - Salem notification test"))
-    groups, failed = collect()
+        return int(not notify({"text": "TEST | Avengers: Doomsday - Salem notification test"}))
     state = load_state()
     if state.get("target") != DATE:
         state = {"target": DATE}
+    groups, failed = {}, False
+    if time.time() < state.get("pause_until", 0):
+        print("BookMyShow cooldown in effect")
+    else:
+        try:
+            rotation = state.setdefault("rotation", {}) if "--rotate" in sys.argv else None
+            groups, failed = collect(rotation)
+        except AccessPaused as exc:
+            state["pause_until"] = time.time() + exc.args[0]
+            print("BookMyShow paused for", exc.args[0], "seconds")
+            failed = True
     update(state, groups)
     pending = flush(state)
     save_state(state)

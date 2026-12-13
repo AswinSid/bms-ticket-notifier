@@ -38,15 +38,16 @@ class Alerts(unittest.TestCase):
         self.assertTrue(m.infinity("MS INFVSN 2D"))
         self.assertTrue(m.infinity("MS-Infinity Vsn 3d"))
 
-    @patch("main.deliver", side_effect=[False, True])
-    def test_retry(self, send):
+    @patch("main.time.sleep")
+    @patch("main.deliver", side_effect=[True, False, True, True])
+    def test_retry(self, send, sleep):
         state = {}
         groups = {"rox": [entry()]}
         m.update(state, groups)
         self.assertTrue(m.flush(state))
         m.update(state, groups)
         self.assertFalse(m.flush(state))
-        self.assertEqual(send.call_count, 2)
+        self.assertEqual([c.args[0][:5] for c in send.call_args_list], ["[1/3]", "[2/3]", "[2/3]", "[3/3]"])
 
     @patch.dict("os.environ", {"SLACK_WEBHOOK_URL": "fake"}, clear=True)
     @patch("main.requests.post")
@@ -67,9 +68,11 @@ class Alerts(unittest.TestCase):
     @patch.dict("os.environ", {"SLACK_WEBHOOK_URL": "fake"}, clear=True)
     @patch("main.save_state")
     @patch("main.requests.post", return_value=Mock(status_code=200, text="ok"))
-    def test_slack_test_without_resend(self, post, save):
+    @patch("main.time.sleep")
+    def test_slack_test(self, sleep, post, save):
         self.assertEqual(m.main(), 0)
-        post.assert_called_once()
+        self.assertEqual(post.call_count, 3)
+        self.assertEqual(sleep.call_count, 2)
         save.assert_not_called()
 
     @patch("main.fetch_bms")
@@ -85,3 +88,18 @@ class Alerts(unittest.TestCase):
         self.assertEqual(len(groups["iv:INOX"]), 1)
         info.return_value = {"name": m.MOVIE, "language": "Tamil"}
         self.assertEqual(m.collect(), ({}, True))
+
+    @patch("main.fetch_bms", return_value=None)
+    def test_rotation(self, fetch):
+        rotation = {}
+        for i in range(5):
+            m.collect(rotation)
+            self.assertEqual(fetch.call_count, i + 1)
+        self.assertEqual([c.args[0] for c in fetch.call_args_list], list(m.EVENTS) + ["ET00526289"])
+
+    @patch("main.requests.get", return_value=Mock(status_code=429, headers={"Retry-After": "3600"}))
+    def test_pause(self, get):
+        with self.assertRaises(m.AccessPaused) as error:
+            m.collect({})
+        self.assertEqual(error.exception.args, (3600,))
+        get.assert_called_once()

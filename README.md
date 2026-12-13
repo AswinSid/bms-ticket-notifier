@@ -1,8 +1,10 @@
 # Avengers: Doomsday ticket alerts for Salem
 
-The Windows scheduled task checks 17 December 2026 every five minutes, including midnight to 6 AM IST. It compares all English formats at ROX DNC Theatres and separately tracks the earliest English Infinity Vision show at each Salem cinema, including ROX. A later Infinity Vision show at a different cinema can still trigger an alert.
+The Windows scheduled task checks 17 December 2026 once a minute, rotating through one English format per run (about four minutes per format), including midnight to 6 AM IST. It compares all English formats at ROX DNC Theatres and separately tracks the earliest English Infinity Vision show at each Salem cinema, including ROX. A later Infinity Vision show at a different cinema can still trigger an alert.
 
 The first listing and any new earliest time trigger Slack. If seats are already available, one booking alert replaces the listing alert. Otherwise a second alert follows when BookMyShow reports availability for that time. An identical ROX and Infinity Vision match is combined. The link opens the event for the date. Availability can change before checkout.
+
+Each alert and test sends three numbered messages five seconds apart. Failed deliveries resume at the first unsent message. HTTP 403 or 429 pauses scheduled requests for at least 30 minutes.
 
 ## 1. Connect Slack
 
@@ -19,7 +21,7 @@ The first listing and any new earliest time trigger Slack. If seats are already 
 
 BookMyShow rejected requests from GitHub-hosted runners with HTTP 403. GitHub Actions is now manual only and sends a Slack test using the SLACK_WEBHOOK_URL repository secret. The local checker runs independently.
 
-Keep the laptop awake, online and signed in. Locking Windows is fine. After a restart, sign in again. Keep the project and its virtual environment in place. The task runs every five minutes through 17 December 2026, using the laptop's India time zone. Missed checks resume when Windows is available. The task cannot detect shows during sleep or network outages.
+Keep the laptop awake, online and signed in. Locking Windows is fine. After a restart, sign in again. Keep the project and its virtual environment in place. The task runs once a minute, rotating through one English format per run (about four minutes per format) through 17 December 2026, using the laptop's India time zone. Missed checks resume when Windows is available. The task cannot detect shows during sleep or network outages.
 
 For a fresh installation, run these commands in Windows PowerShell from the project folder with uv installed. The webhook prompt hides input. Windows encrypts it for the signed-in user.
 

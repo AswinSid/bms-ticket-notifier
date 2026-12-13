@@ -10,8 +10,8 @@ Add-Content $log "$(Get-Date -Format s) Starting check (test=$TestAlert)" -Encod
 try {
     $secret = Get-Content -LiteralPath "$dir\slack.dpapi" | ConvertTo-SecureString
     $env:SLACK_WEBHOOK_URL = [System.Net.NetworkCredential]::new('', $secret).Password
-    $options = @()
-    if ($TestAlert) { $options += '--test' }
+    $options = @('--rotate')
+    if ($TestAlert) { $options = @('--test') }
     & "$PSScriptRoot\.venv\Scripts\python.exe" "$PSScriptRoot\main.py" @options 2>&1 |
         ForEach-Object { Add-Content $log $_ -Encoding UTF8 }
     $result = $LASTEXITCODE
